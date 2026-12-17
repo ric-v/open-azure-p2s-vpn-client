@@ -8,7 +8,10 @@ internal sealed class AppSettings
 {
     public bool StartMinimized { get; set; } = true;
     public bool Notifications { get; set; } = true;
+    public bool CheckForUpdates { get; set; } = true;
     public List<string> AutoConnect { get; set; } = [];
+    /// <summary>Connections that were up when a self-update started; reconnected once on the next start.</summary>
+    public List<string> ReconnectAfterUpdate { get; set; } = [];
     public bool FirstRunDone { get; set; }
 
     private static string File => Path.Combine(AppPaths.UserDir, "settings.json");

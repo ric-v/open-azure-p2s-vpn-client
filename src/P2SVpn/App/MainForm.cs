@@ -56,6 +56,12 @@ internal sealed class MainForm : Form
     private readonly ContextMenuStrip _trayMenu = new() { ShowImageMargin = true };
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 1000 };
 
+    // ---- updates -------------------------------------------------------------
+    private readonly System.Windows.Forms.Timer _updateTimer = new() { Interval = 20_000 };   // first check soon after start
+    private readonly ModernButton _updateBtn = new("Update available", ButtonKind.Secondary) { Visible = false };
+    private Setup.UpdateInfo? _update;
+    private bool _updateNotified, _balloonIsUpdate, _updateBusy;
+
     public MainForm(bool startHidden, bool autostart)
     {
         _startHidden = startHidden;
@@ -104,6 +110,13 @@ internal sealed class MainForm : Form
         ReloadProfiles();
         _timer.Start();
         _ = PollAsync();
+        _updateTimer.Tick += async (_, _) =>
+        {
+            _updateTimer.Interval = 12 * 60 * 60 * 1000;   // then twice a day
+            if (_settings.CheckForUpdates) await CheckForUpdateAsync(null);
+        };
+        _updateTimer.Start();
+        _ = Task.Delay(30_000).ContinueWith(_ => Setup.Updater.CleanUp());
     }
 
     // ======================================================================== layout
@@ -118,7 +131,8 @@ internal sealed class MainForm : Form
         add.Click += (_, _) => BrowseForProfile();
         var settings = new ModernButton("Settings", ButtonKind.Secondary);
         settings.Click += (_, _) => ShowSettings();
-        header.Controls.AddRange([logo, title, _summary, add, settings]);
+        _updateBtn.Click += (_, _) => OfferUpdate();
+        header.Controls.AddRange([logo, title, _summary, add, settings, _updateBtn]);
         header.Resize += (_, _) =>
         {
             int pad = Theme.S(this, 24);
@@ -127,7 +141,9 @@ internal sealed class MainForm : Form
             _summary.Location = new Point(logo.Right + Theme.S(this, 13), title.Bottom);
             add.Location = new Point(header.Width - pad - add.Width, (header.Height - add.Height) / 2);
             settings.Location = new Point(add.Left - Theme.S(this, 10) - settings.Width, add.Top);
+            _updateBtn.Location = new Point(settings.Left - Theme.S(this, 10) - _updateBtn.Width, add.Top);
         };
+        _updateBtn.Resize += (_, _) => _updateBtn.Left = settings.Left - Theme.S(this, 10) - _updateBtn.Width;
 
         // Footer
         var footer = new Panel { Dock = DockStyle.Bottom, Height = Theme.S(this, 30), BackColor = Theme.Bg };
@@ -281,7 +297,11 @@ internal sealed class MainForm : Form
         _tray.Visible = true;
         _tray.ContextMenuStrip = _trayMenu;
         _tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) ShowMain(); };
-        _tray.BalloonTipClicked += (_, _) => ShowMain();
+        _tray.BalloonTipClicked += (_, _) =>
+        {
+            ShowMain();
+            if (_balloonIsUpdate) BeginInvoke(() => OfferUpdate(null));
+        };
         _trayMenu.Opening += (_, _) => RebuildTrayMenu();
         RebuildTrayMenu();
     }
@@ -291,6 +311,8 @@ internal sealed class MainForm : Form
         _trayMenu.Items.Clear();
         var open = new ToolStripMenuItem("Open P2S VPN", null, (_, _) => ShowMain()) { Font = new Font(_trayMenu.Font, FontStyle.Bold) };
         _trayMenu.Items.Add(open);
+        if (_update is not null)
+            _trayMenu.Items.Add(new ToolStripMenuItem($"Install update {_update.Version}...", null, (_, _) => OfferUpdate()));
         _trayMenu.Items.Add(new ToolStripSeparator());
         foreach (var p in _profiles)
         {
@@ -471,7 +493,7 @@ internal sealed class MainForm : Form
 
     private void ShowSettings()
     {
-        using var d = new SettingsDialog(_settings, _serviceUp, Setup.Installer.Version);
+        using var d = new SettingsDialog(_settings, _serviceUp, Setup.Installer.Version, CheckForUpdateAsync);
         d.ShowDialog(this);
     }
 
@@ -589,7 +611,10 @@ internal sealed class MainForm : Form
 
     private async Task AutoConnectAsync()
     {
-        foreach (var p in _profiles.Where(p => _settings.IsAutoConnect(p.Id) && !IsRunning(p.Id)).ToList())
+        // Connections that were up before a self-update come back too, once.
+        var again = _settings.ReconnectAfterUpdate.ToHashSet();
+        if (again.Count > 0) { _settings.ReconnectAfterUpdate = []; _settings.Save(); }
+        foreach (var p in _profiles.Where(p => (_settings.IsAutoConnect(p.Id) || again.Contains(p.Id)) && !IsRunning(p.Id)).ToList())
             await ConnectAsync(p, interactive: false);
     }
 
@@ -623,9 +648,10 @@ internal sealed class MainForm : Form
         }
     }
 
-    private void Notify(string title, string text, ToolTipIcon icon)
+    private void Notify(string title, string text, ToolTipIcon icon, bool update = false)
     {
         if (!_settings.Notifications) return;
+        _balloonIsUpdate = update;
         _tray.BalloonTipTitle = title;
         _tray.BalloonTipText = text;
         _tray.BalloonTipIcon = icon;
@@ -781,9 +807,74 @@ internal sealed class MainForm : Form
         Application.Exit();
     }
 
+    // ======================================================================== self-update
+    /// <summary>Look for a newer GitHub release. With an owner (Settings > Check now) report the result in a dialog.</summary>
+    private async Task CheckForUpdateAsync(IWin32Window? owner)
+    {
+        Setup.UpdateInfo? info;
+        try { info = await Setup.Updater.CheckAsync(); }
+        catch (Exception e)
+        {
+            if (owner is not null)
+                MessageBox.Show(owner, "Could not check for updates" + (e is HttpRequestException or TaskCanceledException ? ": GitHub could not be reached." : ":\n\n" + e.Message),
+                    AppPaths.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        _update = info;
+        _updateBtn.Text = info is null ? "Update available" : $"Update to {info.Version}";
+        _updateBtn.Visible = info is not null;
+
+        if (owner is not null)
+        {
+            if (info is null)
+                MessageBox.Show(owner, $"You have the latest version of P2S VPN ({Setup.Installer.Version}).", AppPaths.AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            else
+                OfferUpdate(owner);
+        }
+        else if (info is not null && !_updateNotified)
+        {
+            _updateNotified = true;
+            Notify($"P2S VPN {info.Version} is available", "Click to install the update.", ToolTipIcon.Info, update: true);
+        }
+    }
+
+    private void OfferUpdate() => OfferUpdate(null);
+
+    private void OfferUpdate(IWin32Window? owner)
+    {
+        if (_update is null || _updateBusy) return;
+        if (owner is null) ShowMain();
+        _updateBusy = true;
+        try
+        {
+            var running = _status.Values.Where(s => s.Running).Select(s => s.Name).ToList();
+            var exe = UpdateDialog.Ask(owner ?? this, _update, running.Count);
+            if (exe is null) return;
+
+            _settings.ReconnectAfterUpdate = running;
+            _settings.Save();
+            Setup.Updater.Launch(exe);
+        }
+        catch (Exception e)
+        {
+            _settings.ReconnectAfterUpdate = [];
+            _settings.Save();
+            MessageBox.Show(owner ?? this, "The update could not be started:\n\n" + e.Message + "\n\n" + Setup.Installer.AntivirusHint,
+                AppPaths.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+        finally { _updateBusy = false; }
+
+        // The helper waits for this process to end before it runs setup.
+        _exiting = true;
+        _tray.Visible = false;
+        Application.Exit();
+    }
+
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { _tray.Dispose(); _timer.Dispose(); }
+        if (disposing) { _tray.Dispose(); _timer.Dispose(); _updateTimer.Dispose(); }
         base.Dispose(disposing);
     }
 }

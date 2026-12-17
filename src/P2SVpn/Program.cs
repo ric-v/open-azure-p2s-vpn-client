@@ -29,6 +29,9 @@ internal static class Program
                 return Installer.IsAdmin() ? Installer.Install() : Installer.RunElevated("--install");
             case "--uninstall":
                 return Installer.IsAdmin() ? Installer.Uninstall() : Installer.RunElevated("--uninstall");
+            case "--apply-update":
+                // Started by the installed app from a downloaded, checksum-verified release.
+                return Updater.ApplyUpdate(args.Length >= 2 && int.TryParse(args[1], out var pid) ? pid : 0);
         }
 
         // Developer aid: render the main window (or a dialog) to a PNG and exit.
