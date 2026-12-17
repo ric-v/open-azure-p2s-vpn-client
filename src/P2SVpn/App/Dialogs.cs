@@ -135,9 +135,82 @@ internal sealed class RenameDialog : DialogBase
     }
 }
 
+/// <summary>Offer an update; on "Update now" download + verify it here, then close with OK and the exe path.</summary>
+internal sealed class UpdateDialog : DialogBase
+{
+    private readonly Label _status = new() { Font = Theme.Small, ForeColor = Theme.Muted, AutoSize = true, UseMnemonic = false };
+    private readonly ModernButton _update, _later;
+    private readonly CancellationTokenSource _cts = new();
+    private readonly Setup.UpdateInfo _info;
+    public string? DownloadedExe { get; private set; }
+
+    private UpdateDialog(Setup.UpdateInfo info, int activeConnections) : base("Update P2S VPN")
+    {
+        _info = info;
+        var h = Heading($"P2S VPN {info.Version} is available");
+        h.Location = new Point(24, 22);
+        var p = Paragraph(
+            $"You have version {Setup.Installer.Version}. Updating closes the app, asks for administrator approval " +
+            "and restarts the VPN service" +
+            (activeConnections > 0 ? $", so your {activeConnections} active connection(s) will drop for a moment and reconnect afterwards." : ".") +
+            " P2S VPN opens again when it is done.",
+            Theme.S(this, 410));
+        p.Location = new Point(24, h.Bottom + 6);
+        var notes = new LinkLabel { Text = "What's new in this release", AutoSize = true, Font = Theme.Small, LinkColor = Theme.Accent };
+        notes.LinkClicked += (_, _) => Setup.Updater.OpenInBrowser(info.NotesUrl);
+        Body.Controls.AddRange([h, p, notes, _status]);
+
+        _later = AddButton("Later", ButtonKind.Secondary, DialogResult.Cancel);
+        _update = new ModernButton("Update now", ButtonKind.Primary) { Margin = new Padding(8, 0, 0, 0) };
+        _update.Click += async (_, _) => await DownloadAsync();
+        Buttons.Controls.Add(_update);                       // right-to-left: [Update now] [Later]
+        AcceptButton = _update;
+        CancelButton = _later;
+        FormClosing += (_, _) => _cts.Cancel();
+        Load += (_, _) =>
+        {
+            p.Top = h.Bottom + Theme.S(this, 6);
+            notes.Location = new Point(24, p.Bottom + Theme.S(this, 10));
+            _status.Location = new Point(24, notes.Bottom + Theme.S(this, 10));
+            _status.Text = " ";
+            FitHeight(_status);
+        };
+    }
+
+    private async Task DownloadAsync()
+    {
+        _update.Enabled = false;
+        _status.ForeColor = Theme.Muted;
+        _status.Text = "Downloading...";
+        try
+        {
+            var progress = new Progress<int>(pct => _status.Text = $"Downloading... {pct}%");
+            DownloadedExe = await Setup.Updater.DownloadAsync(_info, progress, _cts.Token);
+            DialogResult = DialogResult.OK;
+            Close();
+        }
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested) { }
+        catch (Exception e)
+        {
+            _status.ForeColor = Theme.Red;
+            _status.Text = "Download failed: " + (e is HttpRequestException ? "could not reach GitHub." : e.Message);
+            _update.Text = "Try again";
+            _update.Enabled = true;
+        }
+    }
+
+    /// <summary>Returns the path of the verified new exe, or null if the user chose Later.</summary>
+    public static string? Ask(IWin32Window? owner, Setup.UpdateInfo info, int activeConnections)
+    {
+        using var d = new UpdateDialog(info, activeConnections);
+        if (owner is null) d.StartPosition = FormStartPosition.CenterScreen;
+        return d.ShowDialog(owner) == DialogResult.OK ? d.DownloadedExe : null;
+    }
+}
+
 internal sealed class SettingsDialog : DialogBase
 {
-    public SettingsDialog(AppSettings settings, bool serviceUp, string version) : base("Settings", 500)
+    public SettingsDialog(AppSettings settings, bool serviceUp, string version, Func<IWin32Window, Task>? checkForUpdates = null) : base("Settings", 500)
     {
         var y = 22;
         var h = Heading("Settings");
@@ -167,6 +240,9 @@ internal sealed class SettingsDialog : DialogBase
         Row("Show notifications",
             "Tell me when a VPN connects, disconnects or needs me to sign in again.",
             settings.Notifications, v => { settings.Notifications = v; settings.Save(); });
+        Row("Check for updates automatically",
+            "Look for a new P2S VPN release on GitHub in the background and offer to install it.",
+            settings.CheckForUpdates, v => { settings.CheckForUpdates = v; settings.Save(); });
 
         var sep = new Panel { BackColor = Theme.Border, Height = 1, Width = Theme.S(this, 452), Location = new Point(Theme.S(this, 24), y) };
         y += Theme.S(this, 14);
@@ -184,12 +260,23 @@ internal sealed class SettingsDialog : DialogBase
         {
             if (Directory.Exists(AppPaths.LogDir)) Process.Start(new ProcessStartInfo(AppPaths.LogDir) { UseShellExecute = true });
         };
+        var check = new LinkLabel
+        {
+            Text = "Check for updates now", AutoSize = true, Font = Theme.Small, LinkColor = Theme.Accent,
+            Location = new Point(logs.Right + Theme.S(this, 18), logs.Top), Visible = checkForUpdates is not null,
+        };
+        check.LinkClicked += async (_, _) =>
+        {
+            check.Enabled = false;
+            try { await checkForUpdates!(this); } finally { if (!IsDisposed) check.Enabled = true; }
+        };
         var uninstall = new Label
         {
             Text = "To remove P2S VPN: Settings > Apps > Installed apps > P2S VPN > Uninstall.",
             Font = Theme.Small, ForeColor = Theme.Subtle, AutoSize = true, Location = new Point(Theme.S(this, 24), logs.Bottom + Theme.S(this, 6)),
         };
-        Body.Controls.AddRange([sep, about, logs, uninstall]);
+        Body.Controls.AddRange([sep, about, logs, check, uninstall]);
+        Load += (_, _) => check.Left = logs.Right + Theme.S(this, 18);
 
         var close = AddButton("Done", ButtonKind.Primary, DialogResult.OK);
         AcceptButton = close;

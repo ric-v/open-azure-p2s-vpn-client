@@ -34,7 +34,10 @@ network adapter, with the same Entra ID sign-in you already use.
 The exe is not code-signed yet, so the first time Windows SmartScreen may say *"Windows protected your PC"*.
 Choose **More info → Run anyway**, or build it yourself (below).
 
-To update, run a newer `P2SVpn.exe` and click **Update**. To remove it, use
+P2S VPN checks GitHub for a new release in the background (turn it off in *Settings*, or use
+*Settings → Check for updates now*). When one is out it shows **Update to x.y.z** in the window and
+the tray menu; installing it asks for administrator approval and reconnects your connections afterwards.
+You can also update by running a newer `P2SVpn.exe` and clicking **Update**. To remove it, use
 *Settings → Apps → Installed apps → P2S VPN → Uninstall*.
 
 ### Requirements
@@ -111,6 +114,8 @@ Some details that took a while to get right are documented in the code:
 - Access tokens are kept in memory only; the refresh token is encrypted with DPAPI for the Windows user.
 - OpenVPN's management port listens on 127.0.0.1 with a random per-connection password.
 - `C:\ProgramData\P2SVpn` is writable only by SYSTEM and administrators.
+- Self-update only downloads `P2SVpn.exe` from this repository's GitHub releases and installs it only
+  if it matches the release's published `P2SVpn.exe.sha256`.
 
 ## Build from source
 
