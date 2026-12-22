@@ -128,11 +128,12 @@ internal static class Updater
             try { using var parent = Process.GetProcessById(parentPid); parent.WaitForExit(15000); } catch { }
 
         var code = Installer.RunElevated("--install");
+        // Install() reports its own errors; in every case reopen whatever is installed now. Do it
+        // before any message: nobody may be there to close it, and the app renews VPN sign-ins.
+        try { Process.Start(new ProcessStartInfo(AppPaths.InstalledExe) { UseShellExecute = true }); } catch { }
         if (code == -1)
             MessageBox.Show("The update was cancelled at the administrator prompt. P2S VPN was not changed.",
                 AppPaths.AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
-        // Install() reports its own errors; in every case reopen whatever is installed now.
-        try { Process.Start(new ProcessStartInfo(AppPaths.InstalledExe) { UseShellExecute = true }); } catch { }
         return code;
     }
 

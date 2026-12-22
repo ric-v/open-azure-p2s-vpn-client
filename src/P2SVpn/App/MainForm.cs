@@ -60,7 +60,7 @@ internal sealed class MainForm : Form
     private readonly System.Windows.Forms.Timer _updateTimer = new() { Interval = 20_000 };   // first check soon after start
     private readonly ModernButton _updateBtn = new("Update available", ButtonKind.Secondary) { Visible = false };
     private Setup.UpdateInfo? _update;
-    private bool _updateNotified, _balloonIsUpdate, _updateBusy;
+    private bool _updateNotified, _balloonIsUpdate, _updateBusy, _updatesCleaned;
 
     public MainForm(bool startHidden, bool autostart)
     {
@@ -112,11 +112,12 @@ internal sealed class MainForm : Form
         _ = PollAsync();
         _updateTimer.Tick += async (_, _) =>
         {
+            // First tick only, and before any download: the previous update's helper has ended by now.
+            if (!_updatesCleaned) { _updatesCleaned = true; Setup.Updater.CleanUp(); }
             _updateTimer.Interval = 12 * 60 * 60 * 1000;   // then twice a day
             if (_settings.CheckForUpdates) await CheckForUpdateAsync(null);
         };
         _updateTimer.Start();
-        _ = Task.Delay(30_000).ContinueWith(_ => Setup.Updater.CleanUp());
     }
 
     // ======================================================================== layout
@@ -811,6 +812,13 @@ internal sealed class MainForm : Form
     /// <summary>Look for a newer GitHub release. With an owner (Settings > Check now) report the result in a dialog.</summary>
     private async Task CheckForUpdateAsync(IWin32Window? owner)
     {
+        if (_updateBusy)
+        {
+            if (owner is not null)
+                MessageBox.Show(owner, "An update is already being downloaded. It installs once this window is closed.",
+                    AppPaths.AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
         Setup.UpdateInfo? info;
         try { info = await Setup.Updater.CheckAsync(); }
         catch (Exception e)
@@ -832,11 +840,62 @@ internal sealed class MainForm : Form
             else
                 OfferUpdate(owner);
         }
+        else if (info is not null && _settings.AutoInstallUpdates && _settings.AutoInstallTried != info.Tag && !_updateBusy)
+        {
+            await AutoInstallAsync(info);
+        }
         else if (info is not null && !_updateNotified)
         {
             _updateNotified = true;
             Notify($"P2S VPN {info.Version} is available", "Click to install the update.", ToolTipIcon.Info, update: true);
         }
+    }
+
+    /// <summary>Download, verify and install without asking. If that fails, the update button stays for a manual try.</summary>
+    private async Task AutoInstallAsync(Setup.UpdateInfo info)
+    {
+        _updateBusy = true;
+        try
+        {
+            _updateBtn.Enabled = false;
+            _updateBtn.Text = $"Downloading {info.Version}...";
+            var exe = await Setup.Updater.DownloadAsync(info, null, CancellationToken.None);
+            // Don't close the app under an open dialog or in the middle of a sign-in.
+            while (!_exiting && (_busy.Count > 0 || Application.OpenForms.Cast<Form>().Any(f => f != this && f.Visible)))
+                await Task.Delay(3000);
+            if (_exiting || !_settings.AutoInstallUpdates) return;
+
+            _settings.AutoInstallTried = info.Tag;
+            _settings.Save();
+            Notify($"Installing P2S VPN {info.Version}", "Approve the administrator prompt to finish the update.", ToolTipIcon.Info);
+            StartUpdate(exe);
+        }
+        catch (Exception e)
+        {
+            Notify($"P2S VPN {info.Version} could not be installed", e is HttpRequestException ? "GitHub could not be reached." : e.Message, ToolTipIcon.Warning, update: true);
+        }
+        finally
+        {
+            _updateBusy = false;
+            if (!IsDisposed) { _updateBtn.Enabled = true; _updateBtn.Text = $"Update to {info.Version}"; }
+        }
+    }
+
+    /// <summary>Hand over to the downloaded exe and close; it waits for this process to end before it runs setup.</summary>
+    private void StartUpdate(string exe)
+    {
+        _settings.ReconnectAfterUpdate = _status.Values.Where(s => s.Running).Select(s => s.Name).ToList();
+        _settings.Save();
+        try { Setup.Updater.Launch(exe); }
+        catch
+        {
+            _settings.ReconnectAfterUpdate = [];
+            _settings.Save();
+            throw;
+        }
+        _exiting = true;
+        _tray.Visible = false;
+        Application.Exit();
     }
 
     private void OfferUpdate() => OfferUpdate(null);
@@ -848,28 +907,15 @@ internal sealed class MainForm : Form
         _updateBusy = true;
         try
         {
-            var running = _status.Values.Where(s => s.Running).Select(s => s.Name).ToList();
-            var exe = UpdateDialog.Ask(owner ?? this, _update, running.Count);
-            if (exe is null) return;
-
-            _settings.ReconnectAfterUpdate = running;
-            _settings.Save();
-            Setup.Updater.Launch(exe);
+            var exe = UpdateDialog.Ask(owner ?? this, _update, _status.Values.Count(s => s.Running));
+            if (exe is not null) StartUpdate(exe);
         }
         catch (Exception e)
         {
-            _settings.ReconnectAfterUpdate = [];
-            _settings.Save();
             MessageBox.Show(owner ?? this, "The update could not be started:\n\n" + e.Message + "\n\n" + Setup.Installer.AntivirusHint,
                 AppPaths.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
-            return;
         }
         finally { _updateBusy = false; }
-
-        // The helper waits for this process to end before it runs setup.
-        _exiting = true;
-        _tray.Visible = false;
-        Application.Exit();
     }
 
     protected override void Dispose(bool disposing)
