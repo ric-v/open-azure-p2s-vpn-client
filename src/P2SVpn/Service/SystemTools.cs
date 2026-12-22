@@ -73,43 +73,81 @@ internal static class Nrpt
         "blob.core.windows.net", "file.core.windows.net", "queue.core.windows.net", "table.core.windows.net",
     ];
 
-    public static List<string> Namespaces()
+    /// <summary>Writes the default dns-namespaces.txt if there is none.</summary>
+    public static void EnsureNamespacesFile()
+    {
+        if (File.Exists(AppPaths.DnsNamespacesFile)) return;
+        Directory.CreateDirectory(AppPaths.DataDir);
+        File.WriteAllLines(AppPaths.DnsNamespacesFile,
+            ["# Domains sent to a VPN's DNS server while that VPN is connected (one per line).",
+             "# Edit as administrator; applies on the next connect.",
+             "# Add your organisation's private domains here, e.g. intranet.example.com",
+             "# A domain listed here goes to whichever VPN connects first. To tie one to a single",
+             "# connection, add its id (its log file name without .log): app.example.com = my-dev-vnet", .. DefaultNamespaces]);
+    }
+
+    /// <summary>
+    /// The domains <paramref name="profile"/> should serve. "domain" lines are shared (first VPN
+    /// to connect gets them); "domain = profile-id" lines belong to that profile only, and
+    /// take the domain out of the shared list. Malformed lines are ignored.
+    /// </summary>
+    internal static List<(string Domain, bool Pinned)> ParseNamespaces(IEnumerable<string> lines, string profile)
+    {
+        var shared = new List<string>();
+        var pins = new List<(string Domain, string Profile)>();
+        foreach (var raw in lines)
+        {
+            var line = raw.Trim().ToLowerInvariant();
+            if (line.Length == 0 || line.StartsWith('#')) continue;
+            var parts = line.Split('=', 2);
+            var domain = parts[0].Trim().Trim('.');
+            if (!Regex.IsMatch(domain, "^[a-z0-9.-]{1,200}$")) continue;
+            if (parts.Length == 1) { shared.Add(domain); continue; }
+            var owner = parts[1].Trim();
+            if (AppPaths.IsValidProfileName(owner)) pins.Add((domain, owner));
+        }
+        var pinned = pins.Select(p => p.Domain).ToHashSet();
+        return pins.Where(p => p.Profile == profile).Select(p => (p.Domain, true))
+            .Concat(shared.Where(d => !pinned.Contains(d)).Select(d => (d, false)))
+            .Distinct().ToList();
+    }
+
+    private static List<(string Domain, bool Pinned)> NamespacesFor(string profile)
     {
         try
         {
-            if (!File.Exists(AppPaths.DnsNamespacesFile))
-            {
-                Directory.CreateDirectory(AppPaths.DataDir);
-                File.WriteAllLines(AppPaths.DnsNamespacesFile,
-                    ["# Domains sent to a VPN's DNS server while that VPN is connected (one per line).",
-                     "# Edit as administrator; applies on the next connect.",
-                     "# Add your organisation's private domains here, e.g. intranet.example.com", .. DefaultNamespaces]);
-            }
-            return File.ReadAllLines(AppPaths.DnsNamespacesFile)
-                .Select(l => l.Trim().TrimStart('.').ToLowerInvariant())
-                .Where(l => l.Length > 0 && !l.StartsWith('#') && Regex.IsMatch(l, "^[a-z0-9.-]{1,200}$"))
-                .Distinct().Select(l => "." + l).ToList();
+            EnsureNamespacesFile();
+            return ParseNamespaces(File.ReadAllLines(AppPaths.DnsNamespacesFile), profile);
         }
-        catch { return DefaultNamespaces.Select(n => "." + n).ToList(); }
+        catch { return ParseNamespaces(DefaultNamespaces, profile); }
     }
 
     static string Q(string s) => "'" + s.Replace("'", "''") + "'";
 
-    /// <summary>Returns the number of rules added.</summary>
+    internal static string ApplyScript(string profile, IReadOnlyList<string> servers, IReadOnlyList<(string Domain, bool Pinned)> domains)
+    {
+        // ".name" matches names below it. A pinned entry is usually one host, so it also
+        // gets "name", which matches that exact host. Windows uses the most specific rule,
+        // so a pinned host wins over another VPN's rule for its parent domain.
+        var sets = domains.Select(d => d.Pinned ? Q($"{d.Domain}|.{d.Domain}") : Q("." + d.Domain));
+        return
+            $"$c={Q("p2s:" + profile)};" +
+            "Get-DnsClientNrptRule | Where-Object { $_.Comment -eq $c } | ForEach-Object { Remove-DnsClientNrptRule -Name $_.Name -Force };" +
+            "$owned=@{}; Get-DnsClientNrptRule | Where-Object { $_.Comment -like 'p2s:*' } | ForEach-Object { foreach($n in $_.Namespace){ $owned[$n]=1 } };" +
+            "$added=0;" +
+            $"$srv=@({string.Join(",", servers.Select(Q))});" +
+            $"foreach($s in @({string.Join(",", sets)})) {{ $ns=@($s.Split('|') | Where-Object {{ -not $owned.ContainsKey($_) }}); " +
+            "if ($ns.Count) { Add-DnsClientNrptRule -Namespace $ns -NameServers $srv -Comment $c | Out-Null; $added++ } };" +
+            "Clear-DnsClientCache; Write-Output $added";
+    }
+
+    /// <summary>Returns the number of domains now sent to this VPN's DNS servers.</summary>
     public static int Apply(string profile, IReadOnlyList<string> servers)
     {
         if (!AppPaths.IsValidProfileName(profile)) return 0;
         var srv = servers.Where(s => System.Net.IPAddress.TryParse(s, out _)).ToList();
         if (srv.Count == 0) return 0;
-        var ns = Namespaces();
-        var script =
-            $"$c={Q("p2s:" + profile)};" +
-            "Get-DnsClientNrptRule | Where-Object { $_.Comment -eq $c } | ForEach-Object { Remove-DnsClientNrptRule -Name $_.Name -Force };" +
-            "$owned=@{}; Get-DnsClientNrptRule | Where-Object { $_.Comment -like 'p2s:*' } | ForEach-Object { foreach($n in $_.Namespace){ $owned[$n]=1 } };" +
-            "$added=0;" +
-            $"foreach($n in @({string.Join(",", ns.Select(Q))})) {{ if (-not $owned.ContainsKey($n)) {{ Add-DnsClientNrptRule -Namespace $n -NameServers @({string.Join(",", srv.Select(Q))}) -Comment $c | Out-Null; $added++ }} }};" +
-            "Clear-DnsClientCache; Write-Output $added";
-        var (code, output) = SystemTools.PowerShell(script);
+        var (code, output) = SystemTools.PowerShell(ApplyScript(profile, srv, NamespacesFor(profile)));
         return code == 0 && int.TryParse(output.Split('\n').LastOrDefault()?.Trim(), out var n) ? n : 0;
     }
 

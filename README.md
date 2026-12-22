@@ -74,6 +74,17 @@ and `blob` / `file` / `queue` / `table.core.windows.net`.
 Add your organisation's own private domains (for example custom domains of internal apps) to
 `C:\ProgramData\P2SVpn\dns-namespaces.txt` as an administrator. Changes apply on the next connect.
 
+With several VPNs connected, a listed domain goes to whichever connected first. To tie a domain or a
+single host to one connection, add `= <connection id>`:
+
+```text
+azurewebsites.net
+my-app-dev.azurewebsites.net = my-dev-vnet
+```
+
+`my-app-dev` then always uses `my-dev-vnet`'s DNS server, and only while that VPN is connected. The id is the
+connection's log file name in `C:\ProgramData\P2SVpn\logs`, without `.log`; renaming a connection does not change it.
+
 ## How it works
 
 ```

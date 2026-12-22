@@ -102,7 +102,7 @@ internal static class Installer
             new DirectoryInfo(AppPaths.DataDir).SetAccessControl(ds);
             Directory.CreateDirectory(AppPaths.RunDir);
             Directory.CreateDirectory(AppPaths.LogDir);
-            Nrpt.Namespaces(); // writes the default dns-namespaces.txt
+            Nrpt.EnsureNamespacesFile(); // writes the default dns-namespaces.txt
 
             // Files.
             if (!RunningFromInstallDir()) File.Copy(Environment.ProcessPath!, AppPaths.InstalledExe, true);
