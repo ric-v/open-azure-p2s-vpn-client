@@ -37,6 +37,8 @@ Choose **More info → Run anyway**, or build it yourself (below).
 P2S VPN checks GitHub for a new release in the background (turn it off in *Settings*, or use
 *Settings → Check for updates now*). When one is out it shows **Update to x.y.z** in the window and
 the tray menu; installing it asks for administrator approval and reconnects your connections afterwards.
+Turn on *Settings → Download and install updates automatically* to skip that step: P2S VPN then downloads and
+starts each new release by itself, and only the Windows administrator prompt is left to approve.
 You can also update by running a newer `P2SVpn.exe` and clicking **Update**. To remove it, use
 *Settings → Apps → Installed apps → P2S VPN → Uninstall*.
 

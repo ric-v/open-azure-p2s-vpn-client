@@ -243,6 +243,9 @@ internal sealed class SettingsDialog : DialogBase
         Row("Check for updates automatically",
             "Look for a new P2S VPN release on GitHub in the background and offer to install it.",
             settings.CheckForUpdates, v => { settings.CheckForUpdates = v; settings.Save(); });
+        Row("Download and install updates automatically",
+            "When the check above finds a new release, install it without asking first. Windows still asks for administrator approval, and connections drop for a moment.",
+            settings.AutoInstallUpdates, v => { settings.AutoInstallUpdates = v; settings.Save(); });
 
         var sep = new Panel { BackColor = Theme.Border, Height = 1, Width = Theme.S(this, 452), Location = new Point(Theme.S(this, 24), y) };
         y += Theme.S(this, 14);

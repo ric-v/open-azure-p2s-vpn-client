@@ -44,7 +44,10 @@ grep -n 'define USER_PASS_LEN 8192' src/openvpn/misc.h
 grep -n 'define TLS_CHANNEL_BUF_SIZE 16384' src/openvpn/common.h
 
 WINLIBS="-lws2_32 -lcrypt32 -lbcrypt -luser32 -ladvapi32 -lgdi32"
+# GIT=false: this builds from a release tarball, but inside the P2S VPN checkout. With git,
+# configure takes that for an OpenVPN checkout and wants a generated config-version.h.
 ./configure --host=$HOST --prefix="$OUT" \
+    GIT=false \
     --with-crypto-library=openssl \
     OPENSSL_CFLAGS="-I$PREFIX/include" \
     OPENSSL_LIBS="-L$PREFIX/lib -lssl -lcrypto $WINLIBS" \

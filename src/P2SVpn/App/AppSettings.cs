@@ -9,6 +9,10 @@ internal sealed class AppSettings
     public bool StartMinimized { get; set; } = true;
     public bool Notifications { get; set; } = true;
     public bool CheckForUpdates { get; set; } = true;
+    /// <summary>Download and install a new release without asking first (Windows still asks for administrator approval).</summary>
+    public bool AutoInstallUpdates { get; set; }
+    /// <summary>Release tag last installed automatically: tried once, so a declined prompt does not come back on every start.</summary>
+    public string? AutoInstallTried { get; set; }
     public List<string> AutoConnect { get; set; } = [];
     /// <summary>Connections that were up when a self-update started; reconnected once on the next start.</summary>
     public List<string> ReconnectAfterUpdate { get; set; } = [];
